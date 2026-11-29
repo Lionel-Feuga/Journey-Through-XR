@@ -36,8 +36,9 @@ namespace JourneyThroughXR.Activities
         [Tooltip("Distance (m) devant ou derrière la surface où l'éponge compte comme posée dessus.")]
         [SerializeField] private float contactDepth = 0.09f;
 
-        [Tooltip("Part de saleté restante (0 à 1) sous laquelle la zone est déclarée propre (le reste disparaît).")]
-        [SerializeField, Range(0f, 0.3f)] private float doneBelow = 0.06f;
+        [Tooltip("Part de la surface encore visible (0 à 1) sous laquelle la zone est déclarée propre : les dernières miettes disparaissent. "
+                 + "Compte les pixels visibles, clairs ou foncés, et non la quantité de saleté.")]
+        [SerializeField, Range(0f, 0.2f)] private float cleanBelowCoverage = 0.02f;
 
         [Tooltip("Résolution de la texture (pixels par mètre).")]
         [SerializeField] private int pixelsPerMeter = 220;
@@ -61,8 +62,11 @@ namespace JourneyThroughXR.Activities
         public string ShortName => shortName;
         public bool IsClean { get; private set; }
         public bool Highlighted { get; private set; }
-        /// Part de saleté restante, de 1 (sale) à 0 (propre).
+        /// Part de saleté restante, de 1 (sale) à 0 (propre), pondérée par la teinte.
         public float Remaining => initialTotal > 0f ? currentTotal / initialTotal : 0f;
+
+        /// Part de la surface encore visible, de 1 (comme au départ) à 0 (plus un pixel visible).
+        public float VisibleCoverage => initialVisible > 0 ? (float)currentVisible / initialVisible : 0f;
 
         private const float AlphaCutoff = 0.12f;
 
@@ -73,6 +77,7 @@ namespace JourneyThroughXR.Activities
         private Color32[] pixels;
         private int width, height;
         private float initialTotal, currentTotal;
+        private int initialVisible, currentVisible;
         private Vector3 lastLocal;
         private bool wasInContact;
         private bool dirty;
@@ -161,12 +166,15 @@ namespace JourneyThroughXR.Activities
             }
             initialDirt = (float[])dirt.Clone();
             initialTotal = 0f;
+            initialVisible = 0;
             for (int i = 0; i < dirt.Length; i++)
             {
                 initialTotal += Visible(dirt[i]);
+                if (dirt[i] > AlphaCutoff) initialVisible++;
                 pixels[i] = ToColor(dirt[i]);
             }
             currentTotal = initialTotal;
+            currentVisible = initialVisible;
             texture.SetPixels32(pixels);
             texture.Apply(false);
 
@@ -230,6 +238,7 @@ namespace JourneyThroughXR.Activities
                 float after = Mathf.Max(0f, before - strength * (1f - 0.6f * r2)); // plus fort au centre de l'éponge
                 dirt[i] = after;
                 currentTotal -= Visible(before) - Visible(after);
+                if (before > AlphaCutoff && after <= AlphaCutoff) currentVisible--;
                 pixels[i] = ToColor(after);
                 changed = true;
             }
@@ -237,7 +246,7 @@ namespace JourneyThroughXR.Activities
             if (!changed) return;
             dirty = true;
             Rubbed?.Invoke(this);
-            if (Remaining <= doneBelow) CleanNow();
+            if (VisibleCoverage <= cleanBelowCoverage) CleanNow();
         }
 
         public void CleanNow()
@@ -251,6 +260,7 @@ namespace JourneyThroughXR.Activities
                     pixels[i] = ToColor(0f);
                 }
                 currentTotal = 0f;
+                currentVisible = 0;
                 dirty = true;
             }
             MarkClean();
@@ -268,6 +278,7 @@ namespace JourneyThroughXR.Activities
                 Array.Copy(initialDirt, dirt, dirt.Length);
                 for (int i = 0; i < dirt.Length; i++) pixels[i] = ToColor(dirt[i]);
                 currentTotal = initialTotal;
+                currentVisible = initialVisible;
                 dirty = true;
             }
             if (dirtRenderer != null) dirtRenderer.enabled = true;
