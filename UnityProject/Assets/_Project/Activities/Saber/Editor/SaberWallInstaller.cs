@@ -14,7 +14,7 @@ namespace JourneyThroughXR.Activities.SaberTools
     ///
     /// Dans la scène Etage_R3 ouverte :
     /// - ajoute un mur dans le Local 301, partant du gros poteau vers la porte double ;
-    /// - accroche les cinq sabres sur sa face côté porte (face sud du plan) ;
+    /// - accroche les quatre sabres sur sa face côté porte (face sud du plan) ;
     /// - ajoute un Global Volume avec le Bloom des sabres et active le post-traitement de la caméra ;
     /// - ajoute une Reflection Probe calculée pour la salle (reflets des métaux) ;
     /// - ajoute la gestion de la pénombre (SaberAmbiance) sur « Sabres_301 » ;
@@ -22,6 +22,13 @@ namespace JourneyThroughXR.Activities.SaberTools
     ///
     /// Relancer le menu remplace proprement ce qu'il avait créé (objets « Sabres_301 », « Reflet_Local_301 »).
     /// Les prefabs des sabres sont seulement instanciés : leurs réglages ne sont pas touchés.
+    ///
+    /// Tools > Sabres > Réajuster le mur à la liste des sabres
+    ///
+    /// Met un mur déjà installé en accord avec la liste SaberPrefabs, sans rien recréer d'autre :
+    /// retire les sabres qui ne sont plus dans la liste (avec leur support), raccourcit le mur et la planche,
+    /// recentre les sabres restants et recalcule les reflets. Les réglages faits à la main sur « Sabres_301 »
+    /// (Saber Ambiance) et sur les sabres restants sont gardés.
     /// </summary>
     public static class SaberWallInstaller
     {
@@ -39,7 +46,6 @@ namespace JourneyThroughXR.Activities.SaberTools
             "Chrome/Prefabs/Sabre_Chrome_Low.prefab",
             "Aureole/Prefabs/Aureole_Light.prefab",
             "OrChrome/Prefabs/Sabre_Or_Chrome.prefab",
-            "SithIndustriel/Prefabs/Sabre_Sith_Industriel.prefab",
             "VadorESB/Prefabs/Sabre_Vador_ESB.prefab",
         };
 
@@ -53,8 +59,10 @@ namespace JourneyThroughXR.Activities.SaberTools
         };
 
         // Mur (coordonnées du plan) : du gros poteau (x 6,8 ; z -12,2) vers la porte double.
+        // Sa longueur suit le nombre de sabres : 2,35 m pour cinq (bout à x 9,30), une place de moins par sabre retiré.
         private const float WallStartX = 6.95f;   // un peu dans le poteau pour ne pas laisser de jour
-        private const float WallEndX = 9.30f;
+        private const float WallLengthForFive = 2.35f;
+        private static float WallEndX => WallStartX + WallLengthForFive - (5 - SaberPrefabs.Length) * SaberSpacing;
         private const float WallZ = -12.2f;
         private const float WallThickness = 0.10f;
         private const float WallHeight = 3.0f;    // jusqu'au plafond
@@ -114,24 +122,106 @@ namespace JourneyThroughXR.Activities.SaberTools
 
         // ---------------------------------------------------------------- Mur et sabres
 
+        // Géométrie du mur dans la scène, commune à l'installation et au réajustement.
+        private sealed class WallLayout
+        {
+            public float FloorY;
+            public Vector3 Along, Normal, WallMid, WallFace;
+            public Quaternion Facing;
+            public float WallLength;
+
+            public float Offset(int i) => (i - (SaberPrefabs.Length - 1) * 0.5f) * SaberSpacing;
+
+            public Vector3 Slot(int i)
+            {
+                Vector3 slot = WallFace + Normal * HiltDistanceFromWall - Along * Offset(i);
+                slot.y = FloorY + HiltBottomHeight;
+                return slot;
+            }
+        }
+
+        private static WallLayout Layout(PlanToScene map)
+        {
+            var l = new WallLayout { FloorY = map.FloorY };
+            l.Along = map.Direction(new Vector2(1f, 0f));      // le long du mur (x du plan)
+            l.Normal = map.Direction(new Vector2(0f, -1f));    // face côté porte (z décroissant du plan)
+            l.Facing = Quaternion.LookRotation(l.Normal, Vector3.up);
+            l.WallMid = map.Point(new Vector2((WallStartX + WallEndX) * 0.5f, WallZ), l.FloorY);
+            l.WallLength = WallEndX - WallStartX;
+            l.WallFace = l.WallMid + l.Normal * (WallThickness * 0.5f);
+            return l;
+        }
+
+        private static void PlaceWall(GameObject wall, WallLayout l)
+        {
+            Undo.RecordObject(wall.transform, "Mur des sabres");
+            wall.transform.SetPositionAndRotation(l.WallMid + Vector3.up * (WallHeight * 0.5f), l.Facing);
+            wall.transform.localScale = new Vector3(l.WallLength, WallHeight, WallThickness);
+        }
+
+        private static void PlacePlank(GameObject plank, WallLayout l)
+        {
+            Undo.RecordObject(plank.transform, "Planche des sabres");
+            float boardWidth = SaberSpacing * (SaberPrefabs.Length - 1) + 0.4f;
+            Vector3 plankCenter = l.WallFace + l.Normal * 0.0125f;
+            plankCenter.y = l.FloorY + HiltBottomHeight + 0.15f;
+            plank.transform.SetPositionAndRotation(plankCenter, l.Facing);
+            plank.transform.localScale = new Vector3(boardWidth, 0.6f, 0.025f);
+        }
+
+        // Support : coupelle sous la poignée + bras jusqu'à la planche.
+        private static void CreateSupport(Transform root, WallLayout l, int i, Material metal)
+        {
+            Vector3 slot = l.Slot(i);
+            var cup = Primitive(PrimitiveType.Cylinder, $"Support_{i + 1}", root, metal);
+            Undo.RegisterCreatedObjectUndo(cup, "Support");
+            cup.transform.SetPositionAndRotation(slot - Vector3.up * 0.008f, l.Facing);
+            cup.transform.localScale = new Vector3(0.07f, 0.008f, 0.07f);
+            cup.isStatic = true;
+
+            var arm = Primitive(PrimitiveType.Cube, $"Bras_{i + 1}", root, metal);
+            Undo.RegisterCreatedObjectUndo(arm, "Support");
+            Vector3 armCenter = l.WallFace + l.Normal * (HiltDistanceFromWall * 0.5f) - l.Along * l.Offset(i);
+            armCenter.y = slot.y - 0.008f;
+            arm.transform.SetPositionAndRotation(armCenter, l.Facing);
+            arm.transform.localScale = new Vector3(0.02f, 0.012f, HiltDistanceFromWall);
+            arm.isStatic = true;
+        }
+
+        // Sabre, posé debout, émetteur vers le haut.
+        private static void PlaceSaber(GameObject saber, WallLayout l, int i)
+        {
+            Undo.RecordObject(saber.transform, "Sabre");
+            saber.transform.rotation = l.Facing;
+            float bottomLocal = HiltBottomLocal(saber);
+            saber.transform.position = l.Slot(i) - saber.transform.up * bottomLocal * saber.transform.lossyScale.y;
+        }
+
+        private static GameObject InstantiateSaber(Scene scene, Transform root, int i)
+        {
+            string path = SaberRoot + SaberPrefabs[i];
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            if (prefab == null)
+            {
+                Debug.LogWarning($"[Sabres] Prefab introuvable : {path}");
+                return null;
+            }
+            var saber = (GameObject)PrefabUtility.InstantiatePrefab(prefab, scene);
+            Undo.RegisterCreatedObjectUndo(saber, "Sabre");
+            saber.transform.SetParent(root, true);
+            if (saber.GetComponent<SaberRackSlot>() == null) Undo.AddComponent<SaberRackSlot>(saber);
+            return saber;
+        }
+
         private static List<GameObject> BuildWallAndSabers(Scene scene, Transform root, PlanToScene map)
         {
-            float floorY = map.FloorY;
-
-            // Axes du mur dans la scène.
-            Vector3 along = map.Direction(new Vector2(1f, 0f));      // le long du mur (x du plan)
-            Vector3 normal = map.Direction(new Vector2(0f, -1f));    // face côté porte (z décroissant du plan)
-            Quaternion facing = Quaternion.LookRotation(normal, Vector3.up);
-
-            Vector3 wallMid = map.Point(new Vector2((WallStartX + WallEndX) * 0.5f, WallZ), floorY);
-            float wallLength = WallEndX - WallStartX;
+            var l = Layout(map);
 
             // Mur, même matériau que les cloisons de la maquette.
             var wall = GameObject.CreatePrimitive(PrimitiveType.Cube);
             wall.name = "Mur_Sabres";
             wall.transform.SetParent(root, false);
-            wall.transform.SetPositionAndRotation(wallMid + Vector3.up * (WallHeight * 0.5f), facing);
-            wall.transform.localScale = new Vector3(wallLength, WallHeight, WallThickness);
+            PlaceWall(wall, l);
             wall.isStatic = true;
             var partitionMaterial = FindMaterialOf(scene, "Cloisons");
             if (partitionMaterial != null) wall.GetComponent<MeshRenderer>().sharedMaterial = partitionMaterial;
@@ -140,57 +230,112 @@ namespace JourneyThroughXR.Activities.SaberTools
             var board = LoadOrCreateMaterial("Mur_Planche", new Color(0.12f, 0.12f, 0.13f), 0.2f, 0.35f);
             var metal = LoadOrCreateMaterial("Mur_Support", new Color(0.55f, 0.56f, 0.58f), 0.9f, 0.6f);
 
-            Vector3 wallFace = wallMid + normal * (WallThickness * 0.5f);
-            float boardWidth = SaberSpacing * (SaberPrefabs.Length - 1) + 0.4f;
-
             var plank = Primitive(PrimitiveType.Cube, "Planche", root, board);
-            Vector3 plankCenter = wallFace + normal * 0.0125f;
-            plankCenter.y = floorY + HiltBottomHeight + 0.15f;
-            plank.transform.SetPositionAndRotation(plankCenter, facing);
-            plank.transform.localScale = new Vector3(boardWidth, 0.6f, 0.025f);
+            PlacePlank(plank, l);
             plank.isStatic = true;
 
             var sabers = new List<GameObject>();
             for (int i = 0; i < SaberPrefabs.Length; i++)
             {
-                string path = SaberRoot + SaberPrefabs[i];
-                var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
-                if (prefab == null)
-                {
-                    Debug.LogWarning($"[Sabres] Prefab introuvable : {path}");
-                    continue;
-                }
-
-                float offset = (i - (SaberPrefabs.Length - 1) * 0.5f) * SaberSpacing;
-                Vector3 slot = wallFace + normal * HiltDistanceFromWall - along * offset;
-                slot.y = floorY + HiltBottomHeight;
-
-                // Support : coupelle sous la poignée + bras jusqu'à la planche.
-                var cup = Primitive(PrimitiveType.Cylinder, $"Support_{i + 1}", root, metal);
-                cup.transform.SetPositionAndRotation(slot - Vector3.up * 0.008f, facing);
-                cup.transform.localScale = new Vector3(0.07f, 0.008f, 0.07f);
-                cup.isStatic = true;
-
-                var arm = Primitive(PrimitiveType.Cube, $"Bras_{i + 1}", root, metal);
-                Vector3 armCenter = wallFace + normal * (HiltDistanceFromWall * 0.5f) - along * offset;
-                armCenter.y = slot.y - 0.008f;
-                arm.transform.SetPositionAndRotation(armCenter, facing);
-                arm.transform.localScale = new Vector3(0.02f, 0.012f, HiltDistanceFromWall);
-                arm.isStatic = true;
-
-                // Sabre, posé debout, émetteur vers le haut.
-                var saber = (GameObject)PrefabUtility.InstantiatePrefab(prefab, scene);
-                Undo.RegisterCreatedObjectUndo(saber, "Sabre");
-                saber.transform.SetParent(root, true);
-                saber.transform.rotation = facing;
-                float bottomLocal = HiltBottomLocal(saber);
-                saber.transform.position = slot - saber.transform.up * bottomLocal * saber.transform.lossyScale.y;
-
-                if (saber.GetComponent<SaberRackSlot>() == null) Undo.AddComponent<SaberRackSlot>(saber);
+                var saber = InstantiateSaber(scene, root, i);
+                if (saber == null) continue;
+                CreateSupport(root, l, i, metal);
+                PlaceSaber(saber, l, i);
                 sabers.Add(saber);
             }
 
             return sabers;
+        }
+
+        // ---------------------------------------------------------------- Réajustement
+
+        [MenuItem("Tools/Sabres/Réajuster le mur à la liste des sabres")]
+        public static void Refit()
+        {
+            var scene = SceneManager.GetActiveScene();
+            if (scene.name != SceneName)
+            {
+                EditorUtility.DisplayDialog("Mur des sabres",
+                    $"Ouvre d'abord la scène {SceneName} (Assets/_Project/Scenes/{SceneName}).", "OK");
+                return;
+            }
+
+            GameObject rootGo = null;
+            foreach (var go in scene.GetRootGameObjects())
+                if (go.name == RootName) { rootGo = go; break; }
+            if (rootGo == null)
+            {
+                EditorUtility.DisplayDialog("Mur des sabres",
+                    $"« {RootName} » est introuvable à la racine de la scène : utilise plutôt « Installer le mur des sabres ».", "OK");
+                return;
+            }
+
+            if (!TryBuildPlanToScene(scene, out var map, out string missing))
+            {
+                EditorUtility.DisplayDialog("Mur des sabres",
+                    $"Repère introuvable dans la scène : {missing}.\nLa maquette Etage_R3 doit être présente avec ses objets d'origine.", "OK");
+                return;
+            }
+
+            Undo.IncrementCurrentGroup();
+            Undo.SetCurrentGroupName("Réajuster le mur des sabres");
+            int undoGroup = Undo.GetCurrentGroup();
+
+            Transform root = rootGo.transform;
+            var l = Layout(map);
+            var kept = new GameObject[SaberPrefabs.Length];
+            var removed = new List<string>();
+            GameObject wall = null, plank = null;
+
+            var children = new List<Transform>();
+            foreach (Transform child in root) children.Add(child);
+
+            foreach (var child in children)
+            {
+                var go = child.gameObject;
+                if (go.name == "Mur_Sabres") { wall = go; continue; }
+                if (go.name == "Planche") { plank = go; continue; }
+                if (go.name.StartsWith("Support_") || go.name.StartsWith("Bras_"))
+                {
+                    Undo.DestroyObjectImmediate(go); // recréés plus bas, à la bonne place
+                    continue;
+                }
+                if (!PrefabUtility.IsAnyPrefabInstanceRoot(go)) continue;
+
+                string path = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(go);
+                int index = System.Array.FindIndex(SaberPrefabs, p => SaberRoot + p == path);
+                if (index < 0 || kept[index] != null)
+                {
+                    removed.Add(go.name);
+                    Undo.DestroyObjectImmediate(go);
+                }
+                else kept[index] = go;
+            }
+
+            if (wall != null) PlaceWall(wall, l);
+            else Debug.LogWarning("[Sabres] « Mur_Sabres » introuvable : relance plutôt « Installer le mur des sabres ».");
+            if (plank != null) PlacePlank(plank, l);
+            else Debug.LogWarning("[Sabres] « Planche » introuvable : relance plutôt « Installer le mur des sabres ».");
+
+            var metal = LoadOrCreateMaterial("Mur_Support", new Color(0.55f, 0.56f, 0.58f), 0.9f, 0.6f);
+            var sabers = new List<GameObject>();
+            for (int i = 0; i < SaberPrefabs.Length; i++)
+            {
+                var saber = kept[i] != null ? kept[i] : InstantiateSaber(scene, root, i);
+                if (saber == null) continue;
+                CreateSupport(root, l, i, metal);
+                PlaceSaber(saber, l, i);
+                sabers.Add(saber);
+            }
+
+            RemoveExisting(scene, ProbeName);
+            BakeRoomProbe(scene, map, sabers);
+
+            Undo.CollapseUndoOperations(undoGroup);
+            EditorSceneManager.MarkSceneDirty(scene);
+            Selection.activeGameObject = rootGo;
+            string gone = removed.Count > 0 ? string.Join(", ", removed) : "aucun";
+            Debug.Log($"[Sabres] Mur réajusté : {sabers.Count} sabres, mur de {l.WallLength:0.00} m. Retiré(s) : {gone}. Enregistre la scène (Ctrl+S).");
         }
 
         /// <summary>Bas de la poignée en coordonnées locales (axe Y du sabre), d'après sa capsule de collision.</summary>
